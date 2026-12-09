@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>モーターサイレン シミュレーター</title>
+  <style>
+    body {
+      font-family: sans-serif;
+      background-color: #1e1e1e;
+      color: #ffffff;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      height: 100vh;
+      margin: 0;
+      user-select: none;
+    }
+    .panel {
+      background-color: #2d2d2d;
+      padding: 30px;
+      border-radius: 12px;
+      box-shadow: 0 8px 20px rgba(0,0,0,0.5);
+      text-align: center;
+      width: 320px;
+    }
+    h2 {
+      margin-top: 0;
+      font-size: 1.2rem;
+      color: #ff4d4d;
+    }
+    .meter-container {
+      background: #111;
+      height: 24px;
+      border-radius: 12px;
+      overflow: hidden;
+      margin: 20px 0;
+      border: 1px solid #444;
+    }
+    .meter-bar {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #ff9900, #ff0000);
+      transition: width 0.05s linear;
+    }
+    button {
+      width: 100%;
+      padding: 20px;
+      font-size: 1.2rem;
+      font-weight: bold;
+      color: white;
+      background-color: #d32f2f;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      box-shadow: 0 4px 0 #8e0000;
+    }
+    button:active, button.active {
+      background-color: #b71c1c;
+      transform: translateY(4px);
+      box-shadow: none;
+    }
+    .controls {
+      margin-top: 20px;
+      text-align: left;
+      font-size: 0.9rem;
+    }
+    .controls label {
+      display: flex;
+      justify-content: space-between;
+      margin-bottom: 10px;
+    }
+    input[type="range"] {
+      width: 100%;
+    }
+  </style>
+</head>
+<body>
+
+<div class="panel">
+  <h2>🚨 モーターサイレン</h2>
+  <p style="font-size: 0.85rem; color: #aaa;">ボタンを押している間、モーターが回転します</p>
+
+  <div class="meter-container">
+    <div class="meter-bar" id="rpmBar"></div>
+  </div>
+
+  <button id="sirenBtn">押して鳴らす (HOLD)</button>
+
+  <div class="controls">
+    <label>最高周波数 (ピッチ): <span id="maxFreqVal">650</span> Hz</label>
+    <input type="range" id="maxFreq" min="300" max="1200" value="650">
+
+    <label>立ち上がり速度: <span id="spinUpVal">普通</span></label>
+    <input type="range" id="spinUp" min="1" max="10" value="4">
+
+    <label>音量: <span id="volVal">50</span> %</label>
+    <input type="range" id="volume" min="0" max="100" value="50">
+  </div>
+</div>
+
+<script>
+  let audioCtx = null;
+  let osc1 = null;
+  let osc2 = null;
+  let gainNode = null;
+  let isPressing = false;
+  let rpm = 0.0; // 0.0 ～ 1.0 (モーターの回転数)
+
+  const btn = document.getElementById('sirenBtn');
+  const rpmBar = document.getElementById('rpmBar');
+  const maxFreqInput = document.getElementById('maxFreq');
+  const spinUpInput = document.getElementById('spinUp');
+  const volumeInput = document.getElementById('volume');
+
+  // 表示の更新
+  maxFreqInput.oninput = () => document.getElementById('maxFreqVal').textContent = maxFreqInput.value;
+  volumeInput.oninput = () => document.getElementById('volVal').textContent = volumeInput.value;
+  spinUpInput.oninput = () => {
+    const v = spinUpInput.value;
+    document.getElementById('spinUpVal').textContent = v < 4 ? '遅い（大型）' : v > 7 ? '速い（小型）' : '普通';
+  };
+
+  function initAudio() {
+    if (!audioCtx) {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      
+      // メインのオシレーター（ノコギリ波で機械的な倍音を作る）
+      osc1 = audioCtx.createOscillator();
+      osc1.type = 'sawtooth';
+
+      // サブのオシレーター（少しずらして厚みを出す）
+      osc2 = audioCtx.createOscillator();
+      osc2.type = 'triangle';
+
+      // ローパスフィルター（音の角を丸めてサイレンらしさを出す）
+      const filter = audioCtx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 1200;
+
+      gainNode = audioCtx.createGain();
+      gainNode.gain.value = 0;
+
+      osc1.connect(filter);
+      osc2.connect(filter);
+      filter.connect(gainNode);
+      gainNode.connect(audioCtx.destination);
+
+      osc1.start();
+      osc2.start();
+    }
+    if (audioCtx.state === 'suspended') {
+      audioCtx.resume();
+    }
+  }
+
+  // 毎フレーム回転数と音を計算
+  function updateLoop() {
+    const spinUpRate = spinUpInput.value * 0.0015; // 加速の速さ
+    const spinDownRate = 0.004; // 減速（惰性）の速さ
+
+    if (isPressing) {
+      // ボタンを押している時は徐々に加速（最高速に近づくほど緩やかになる）
+      rpm += (1.0 - rpm) * spinUpRate * 3;
+    } else {
+      // 離すと慣性でゆっくり減速
+      rpm -= rpm * spinDownRate;
+      if (rpm < 0.001) rpm = 0;
+    }
+
+    // メーター更新
+    rpmBar.style.width = (rpm * 100) + '%';
+
+    // 音の更新
+    if (audioCtx && gainNode) {
+      const maxFreq = parseFloat(maxFreqInput.value);
+      const minFreq = 60;
+      const currentFreq = minFreq + (maxFreq - minFreq) * rpm;
+
+      osc1.frequency.setTargetAtTime(currentFreq, audioCtx.currentTime, 0.02);
+      osc2.frequency.setTargetAtTime(currentFreq * 1.005, audioCtx.currentTime, 0.02); // わずかなうなり
+
+      // 回転数に応じて音量も変化させる
+      const maxVol = (volumeInput.value / 100) * 0.5;
+      const currentVol = rpm > 0.01 ? Math.pow(rpm, 0.8) * maxVol : 0;
+      gainNode.gain.setTargetAtTime(currentVol, audioCtx.currentTime, 0.02);
+    }
+
+    requestAnimationFrame(updateLoop);
+  }
+
+  // マウス・タッチ操作のイベント
+  const startSiren = (e) => {
+    e.preventDefault();
+    initAudio();
+    isPressing = true;
+    btn.classList.add('active');
+  };
+
+  const stopSiren = (e) => {
+    e.preventDefault();
+    isPressing = false;
+    btn.classList.remove('active');
+  };
+
+  btn.addEventListener('mousedown', startSiren);
+  btn.addEventListener('touchstart', startSiren);
+  window.addEventListener('mouseup', stopSiren);
+  window.addEventListener('touchend', stopSiren);
+
+  // ループ開始
+  updateLoop();
+</script>
+
+</body>
+</html>

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>モーターサイレン シミュレーター</title>
+  <title>モーターサイレン シミュレーター（修正版）</title>
   <style>
     body {
       font-family: sans-serif;
@@ -16,6 +16,7 @@
       height: 100vh;
       margin: 0;
       user-select: none;
+      -webkit-user-select: none;
     }
     .panel {
       background-color: #2d2d2d;
@@ -30,23 +31,28 @@
       font-size: 1.2rem;
       color: #ff4d4d;
     }
+    .status {
+      font-size: 0.8rem;
+      color: #4caf50;
+      margin-bottom: 10px;
+      height: 1.2em;
+    }
     .meter-container {
       background: #111;
       height: 24px;
       border-radius: 12px;
       overflow: hidden;
-      margin: 20px 0;
+      margin: 15px 0;
       border: 1px solid #444;
     }
     .meter-bar {
       height: 100%;
       width: 0%;
       background: linear-gradient(90deg, #ff9900, #ff0000);
-      transition: width 0.05s linear;
     }
     button {
       width: 100%;
-      padding: 20px;
+      padding: 22px;
       font-size: 1.2rem;
       font-weight: bold;
       color: white;
@@ -55,6 +61,7 @@
       border-radius: 8px;
       cursor: pointer;
       box-shadow: 0 4px 0 #8e0000;
+      touch-action: manipulation;
     }
     button:active, button.active {
       background-color: #b71c1c;
@@ -80,7 +87,7 @@
 
 <div class="panel">
   <h2>🚨 モーターサイレン</h2>
-  <p style="font-size: 0.85rem; color: #aaa;">ボタンを押している間、モーターが回転します</p>
+  <div class="status" id="statusText">待機中（ボタンを押してください）</div>
 
   <div class="meter-container">
     <div class="meter-bar" id="rpmBar"></div>
@@ -89,14 +96,14 @@
   <button id="sirenBtn">押して鳴らす (HOLD)</button>
 
   <div class="controls">
-    <label>最高周波数 (ピッチ): <span id="maxFreqVal">650</span> Hz</label>
+    <label>最高周波数: <span id="maxFreqVal">650</span> Hz</label>
     <input type="range" id="maxFreq" min="300" max="1200" value="650">
 
     <label>立ち上がり速度: <span id="spinUpVal">普通</span></label>
     <input type="range" id="spinUp" min="1" max="10" value="4">
 
-    <label>音量: <span id="volVal">50</span> %</label>
-    <input type="range" id="volume" min="0" max="100" value="50">
+    <label>音量: <span id="volVal">70</span> %</label>
+    <input type="range" id="volume" min="0" max="100" value="70">
   </div>
 </div>
 
@@ -106,15 +113,15 @@
   let osc2 = null;
   let gainNode = null;
   let isPressing = false;
-  let rpm = 0.0; // 0.0 ～ 1.0 (モーターの回転数)
+  let rpm = 0.0;
 
   const btn = document.getElementById('sirenBtn');
   const rpmBar = document.getElementById('rpmBar');
+  const statusText = document.getElementById('statusText');
   const maxFreqInput = document.getElementById('maxFreq');
   const spinUpInput = document.getElementById('spinUp');
   const volumeInput = document.getElementById('volume');
 
-  // 表示の更新
   maxFreqInput.oninput = () => document.getElementById('maxFreqVal').textContent = maxFreqInput.value;
   volumeInput.oninput = () => document.getElementById('volVal').textContent = volumeInput.value;
   spinUpInput.oninput = () => {
@@ -122,19 +129,19 @@
     document.getElementById('spinUpVal').textContent = v < 4 ? '遅い（大型）' : v > 7 ? '速い（小型）' : '普通';
   };
 
-  function initAudio() {
+  function setupAudio() {
     if (!audioCtx) {
-      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      
-      // メインのオシレーター（ノコギリ波で機械的な倍音を作る）
+      const AudioContext = window.AudioContext || window.webkitAudioContext;
+      audioCtx = new AudioContext();
+
       osc1 = audioCtx.createOscillator();
       osc1.type = 'sawtooth';
+      osc1.frequency.value = 60;
 
-      // サブのオシレーター（少しずらして厚みを出す）
       osc2 = audioCtx.createOscillator();
       osc2.type = 'triangle';
+      osc2.frequency.value = 60;
 
-      // ローパスフィルター（音の角を丸めてサイレンらしさを出す）
       const filter = audioCtx.createBiquadFilter();
       filter.type = 'lowpass';
       filter.frequency.value = 1200;
@@ -147,69 +154,63 @@
       filter.connect(gainNode);
       gainNode.connect(audioCtx.destination);
 
-      osc1.start();
-      osc2.start();
+      osc1.start(0);
+      osc2.start(0);
     }
+
     if (audioCtx.state === 'suspended') {
       audioCtx.resume();
     }
+    statusText.textContent = '音声システム: ' + audioCtx.state;
   }
 
-  // 毎フレーム回転数と音を計算
   function updateLoop() {
-    const spinUpRate = spinUpInput.value * 0.0015; // 加速の速さ
-    const spinDownRate = 0.004; // 減速（惰性）の速さ
+    const spinUpRate = spinUpInput.value * 0.0015;
+    const spinDownRate = 0.004;
 
     if (isPressing) {
-      // ボタンを押している時は徐々に加速（最高速に近づくほど緩やかになる）
       rpm += (1.0 - rpm) * spinUpRate * 3;
     } else {
-      // 離すと慣性でゆっくり減速
       rpm -= rpm * spinDownRate;
       if (rpm < 0.001) rpm = 0;
     }
 
-    // メーター更新
     rpmBar.style.width = (rpm * 100) + '%';
 
-    // 音の更新
-    if (audioCtx && gainNode) {
+    if (audioCtx && audioCtx.state === 'running' && gainNode) {
       const maxFreq = parseFloat(maxFreqInput.value);
       const minFreq = 60;
       const currentFreq = minFreq + (maxFreq - minFreq) * rpm;
 
-      osc1.frequency.setTargetAtTime(currentFreq, audioCtx.currentTime, 0.02);
-      osc2.frequency.setTargetAtTime(currentFreq * 1.005, audioCtx.currentTime, 0.02); // わずかなうなり
+      osc1.frequency.value = currentFreq;
+      osc2.frequency.value = currentFreq * 1.005;
 
-      // 回転数に応じて音量も変化させる
-      const maxVol = (volumeInput.value / 100) * 0.5;
-      const currentVol = rpm > 0.01 ? Math.pow(rpm, 0.8) * maxVol : 0;
-      gainNode.gain.setTargetAtTime(currentVol, audioCtx.currentTime, 0.02);
+      const maxVol = (volumeInput.value / 100) * 0.6;
+      const currentVol = rpm > 0.005 ? Math.pow(rpm, 0.7) * maxVol : 0;
+      gainNode.gain.value = currentVol;
     }
 
     requestAnimationFrame(updateLoop);
   }
 
-  // マウス・タッチ操作のイベント
-  const startSiren = (e) => {
+  // pointerdown / pointerup でPC・スマホ両方の操作に確実に対応
+  btn.addEventListener('pointerdown', (e) => {
     e.preventDefault();
-    initAudio();
+    setupAudio();
     isPressing = true;
     btn.classList.add('active');
-  };
+  });
 
-  const stopSiren = (e) => {
-    e.preventDefault();
+  window.addEventListener('pointerup', () => {
     isPressing = false;
     btn.classList.remove('active');
-  };
+  });
 
-  btn.addEventListener('mousedown', startSiren);
-  btn.addEventListener('touchstart', startSiren);
-  window.addEventListener('mouseup', stopSiren);
-  window.addEventListener('touchend', stopSiren);
+  window.addEventListener('pointercancel', () => {
+    isPressing = false;
+    btn.classList.remove('active');
+  });
 
-  // ループ開始
   updateLoop();
 </script>
 
